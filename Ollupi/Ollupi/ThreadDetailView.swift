@@ -277,7 +277,8 @@ struct ThreadDetailView: View {
                         switch entry {
                         case .message(let item):
                             if !pinned.contains(item.id) {
-                                ItemRowView(item: item, isAgent: isAgent, workspaceID: detail.thread?.workspaceId)
+                                ItemRowView(item: item, isAgent: isAgent, workspaceID: detail.thread?.workspaceId,
+                                            environmentID: detail.thread?.environmentId, threadID: threadID)
                             }
                         case .activity(let slice):
                             ActivityFoldRow(items: Array(slice))

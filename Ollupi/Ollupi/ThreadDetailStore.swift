@@ -49,6 +49,10 @@ final class ThreadDetailStore {
         }
     }
 
+    func stopCacheWrites() {
+        saveTask?.cancel()
+    }
+
     func cancelLoad() {
         generation += 1
         isLoading = false

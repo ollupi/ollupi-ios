@@ -175,7 +175,7 @@ struct ConnectionView: View {
                     Button("完成") { focused = nil }
                 }
             }
-            .confirmationDialog("删除本机保存的服务器、凭据、所有离线对话和草稿？", isPresented: $confirmForget, titleVisibility: .visible) {
+            .confirmationDialog("删除本机保存的服务器、凭据、所有离线对话、媒体缓存和草稿？", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("忘记此服务器", role: .destructive) {
                     ConnectionSettings.forget()
                     form = ConnectionSettings()

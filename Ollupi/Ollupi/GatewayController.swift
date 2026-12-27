@@ -65,26 +65,56 @@ final class GatewayController {
     private var profile: ConnectionSettings?
     private var retryTask: Task<Void,Never>?
 
-    /// Builds an authenticated HTTP request for a workspace file (image/video/PDF).
-    func workspaceFileRequest(workspaceID: String, path: String) -> URLRequest? {
+    func cacheSizes() async throws -> (messages: Int, media: Int) {
+        guard let scope = mediaScope else { throw CocoaError(.fileReadUnknown) }
+        let messages = try await storage?.messageBytes() ?? 0
+        let media = try await MediaCache.shared.bytes(scope: scope)
+        return (messages, media)
+    }
+
+    func clearCache(messages: Bool, media: Bool) async throws {
+        guard let scope = mediaScope else { throw CocoaError(.fileWriteUnknown) }
+        if messages {
+            threadList.stopCacheWrites()
+            threadDetail.stopCacheWrites()
+            agentDetail.stopCacheWrites()
+            try await storage?.clearMessages()
+        }
+        if media { try await MediaCache.shared.clear(scope: scope) }
+    }
+
+    var mediaScope: String? { profile?.cacheKey }
+
+    func mediaRequest(workspaceID: String?, environmentID: String?, path: String,
+                      threadID: String?, attachmentID: String?) -> URLRequest? {
         guard let profile, !profile.token.isEmpty,
               let wsURL = try? gatewayWebSocketURL(from: profile.address),
               var components = URLComponents(url: wsURL, resolvingAgainstBaseURL: false)
         else { return nil }
         components.scheme = (components.scheme == "wss") ? "https" : "http"
-        let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let encodedPath = trimmed
-            .split(separator: "/", omittingEmptySubsequences: true)
-            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
-            .joined(separator: "/")
-        guard !encodedPath.isEmpty else { return nil }
-        let encodedWS = workspaceID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? workspaceID
-        components.percentEncodedPath = "/workspaces/\(encodedWS)/files/\(encodedPath)"
         components.query = nil
         components.fragment = nil
+        let parts: [String]
+        if let threadID, let attachmentID {
+            parts = ["attachments", threadID, attachmentID]
+        } else if let workspaceID {
+            let file = path.split(separator: "/").map(String.init)
+            guard !file.isEmpty else { return nil }
+            parts = ["workspaces", workspaceID, "files"] + file
+            if let environmentID, !environmentID.isEmpty {
+                components.queryItems = [URLQueryItem(name: "environmentId", value: environmentID)]
+            }
+        } else { return nil }
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%"))
+        components.percentEncodedPath = "/" + parts.map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+            .joined(separator: "/")
         guard let url = components.url else { return nil }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(profile.token)", forHTTPHeaderField: "Authorization")
+        if !profile.clientID.isEmpty && !profile.secret.isEmpty {
+            req.setValue(profile.clientID, forHTTPHeaderField: "CF-Access-Client-Id")
+            req.setValue(profile.secret, forHTTPHeaderField: "CF-Access-Client-Secret")
+        }
         return req
     }
 

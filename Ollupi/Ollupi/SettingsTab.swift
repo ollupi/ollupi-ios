@@ -20,6 +20,16 @@ struct SettingsTab: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("appearance") private var appearance = AppAppearance.system
     @AppStorage("wolfMotion") private var wolfMotion = true
+    private enum CacheKind: String, Identifiable {
+        case messages = "消息缓存"
+        case media = "图片和视频"
+        case all = "全部缓存"
+        var id: Self { self }
+    }
+    @State private var sizes: (messages: Int, media: Int)?
+    @State private var selection: CacheKind?
+    @State private var clearing = false
+    @State private var cacheFailed = false
     @State private var diagnostics = false
     @State private var confirmDisconnect = false
     @State private var refreshing = false
@@ -54,6 +64,31 @@ struct SettingsTab: View {
                         }
                         .disabled(refreshing || !controller.isConnected)
                         .opacity(controller.isConnected ? 1 : 0.5)
+                    }
+
+                    section("本机缓存") {
+                        cacheRow(.messages, icon: "message", bytes: sizes?.messages)
+                        separator
+                        cacheRow(.media, icon: "photo.on.rectangle", bytes: sizes?.media)
+                        separator
+                        cacheRow(.all, icon: "trash", bytes: sizes.map { $0.media + $0.messages })
+                    }
+                    .disabled(clearing)
+                    .task(id: controller.mediaScope) { await updateSizes() }
+                    .confirmationDialog("清除当前账号的本机缓存？", isPresented: Binding(
+                        get: { selection != nil }, set: { if !$0 { selection = nil } }
+                    ), titleVisibility: .visible, presenting: selection) { kind in
+                        Button("清除" + kind.rawValue, role: .destructive) {
+                            clearing = true
+                            Task { await updateSizes(clear: kind); clearing = false }
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: { _ in
+                        Text("将移除所选离线副本，保留草稿、登录信息和服务器数据。后续同步可能重新缓存。")
+                    }
+                    if cacheFailed {
+                        Button("无法访问本机缓存，点此重试") { Task { await updateSizes() } }
+                            .font(.footnote).foregroundStyle(Color.duskAccent)
                     }
 
                     section("外观与动效") {
@@ -116,6 +151,31 @@ struct SettingsTab: View {
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $diagnostics) { ConnectionDiagnostics() }
         }
+    }
+
+    private func updateSizes(clear kind: CacheKind? = nil) async {
+        do {
+            if let kind { try await controller.clearCache(messages: kind != .media, media: kind != .messages) }
+            let result = try await controller.cacheSizes()
+            guard !Task.isCancelled else { return }
+            sizes = result
+            cacheFailed = false
+        } catch {
+            sizes = nil
+            cacheFailed = true
+        }
+    }
+
+    private func cacheRow(_ kind: CacheKind, icon: String, bytes: Int?) -> some View {
+        Button { selection = kind } label: {
+            row(icon, kind.rawValue, tint: kind == .all ? .orange : .indigo) {
+                if let bytes {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))
+                    Text("清除").foregroundStyle(bytes > 0 ? Color.duskAccent : Color.duskMuted)
+                } else if !cacheFailed { ProgressView().controlSize(.small) }
+            }
+        }
+        .disabled((bytes ?? 0) == 0)
     }
 
     private var connectionCard: some View {

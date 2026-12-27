@@ -53,6 +53,7 @@ struct ConnectionSettings: Codable {
 
     static func forget() {
         try? ConversationCache.forgetAll()
+        Task { try? await MediaCache.shared.forgetAll() }
         SecItemDelete(query("connection-v2") as CFDictionary)
         clearLegacy()
     }

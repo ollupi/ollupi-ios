@@ -96,6 +96,21 @@ public actor ConversationCache {
         guard ok == SQLITE_OK, sqlite3_step(stmt) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
     }
 
+    public func messageBytes() throws -> Int {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        let sql = "SELECT sum(length(value)) FROM cache WHERE kind IN ('index','page')"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
+    public func clearMessages() throws {
+        let sql = "DELETE FROM cache WHERE kind IN ('index','page'); VACUUM;"
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+    }
+
     public func snapshot() -> Snapshot? { get("index") }
     public func drafts() -> Drafts? { get("drafts") }
     public func save(_ snapshot: Snapshot) throws { try put(snapshot, kind: "index") }

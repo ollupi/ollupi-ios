@@ -83,6 +83,11 @@ final class ThreadListStore {
         sortThreads()
     }
 
+    func stopCacheWrites() {
+        cancelLoading()
+        saveTask?.cancel()
+    }
+
     func cancelLoading() {
         generation += 1
         scan += 1
