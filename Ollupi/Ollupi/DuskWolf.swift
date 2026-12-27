@@ -96,17 +96,20 @@ struct WolfRig {
             context.setFillColor(color)
             context.fillEllipse(in: CGRect(x: p.x - x, y: p.y - y, width: x * 2, height: y * 2))
         }
-        let amber = CGColor(red: 0.96, green: 0.77, blue: 0.42, alpha: 1)
+        let amber = CGColor(srgbRed: 242 / 255, green: 192 / 255, blue: 107 / 255, alpha: 1)
+        let sky = CGColor(srgbRed: 114 / 255, green: 197 / 255, blue: 1, alpha: 1)
         let total = yaw + headYaw
         let blink = max(0, 1 - abs(t.truncatingRemainder(dividingBy: 3.6) - 3.42) / 0.13)
         for side in [-1.0, 1.0] {
             let facing = sin(total) * 0.88 + side * cos(total) * 0.47
             if facing < 0.06 { continue }
+            // Positive local Z projects to the viewer's left when facing forward.
+            let eyeColor = side > 0 ? amber : sky
             let eye = project(local(0.215, 0.055 + pitch * 0.15, side * 0.135))
             let rx = 0.041 * max(0.32, min(1, facing / 0.88))
             let ry = 0.041 * (1 - max(blink, joy)) * (1 - focus * 0.14)
             if ry < 0.011 {
-                context.setStrokeColor(amber)
+                context.setStrokeColor(eyeColor)
                 context.setLineWidth(0.015)
                 context.setLineCap(.round)
                 context.move(to: CGPoint(x: eye.x - rx * 0.85, y: eye.y))
@@ -114,7 +117,7 @@ struct WolfRig {
                                      control: CGPoint(x: eye.x, y: eye.y + (joy > 0.5 ? -0.036 : 0.026)))
                 context.strokePath()
             } else {
-                oval(eye, rx, ry, amber)
+                oval(eye, rx, ry, eyeColor)
                 oval(eye, rx * 0.5, ry * 0.54, CGColor(red: 0.1, green: 0.09, blue: 0.17, alpha: 1))
                 oval(CGPoint(x: eye.x + rx * 0.22, y: eye.y - ry * 0.28), rx * 0.18, ry * 0.18, CGColor(gray: 1, alpha: 1))
             }
