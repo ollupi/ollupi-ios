@@ -33,7 +33,7 @@ struct ThreadListView: View {
                                 Button { Task { await controller.openThread(thread.id) } } label: {
                                     ThreadRowView(thread: thread, workspace: names[thread.workspaceId] ?? "工作区",
                                                   showWorkspace: list.selectedWorkspaceId == nil,
-                                                  hasDraft: !(controller.drafts[thread.id] ?? "").isEmpty)
+                                                  hasDraft: !controller.drafts[.thread(thread.id)].isEmpty)
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu {
@@ -408,98 +408,6 @@ private struct WorkspacePicker: View {
     }
 }
 
-struct AgentHome: View {
-    @Environment(GatewayController.self) private var controller
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Group {
-            if let id = controller.agentDetail.threadId {
-                ThreadDetailView(threadID: id, detail: controller.agentDetail).id(id)
-            } else {
-                welcome
-            }
-        }
-        .onChange(of: controller.agentDraft) { _, text in
-            if text.isEmpty && !controller.startingAgent && controller.agentDetail.threadId == nil {
-                Task { await controller.syncAgent() }
-            }
-        }
-    }
-
-    private var welcome: some View {
-        @Bindable var controller = controller
-        return VStack(spacing: 0) {
-            Spacer(minLength: 12)
-            VStack(spacing: 16) {
-                VStack(spacing: 6) {
-                    if !focused { PlayfulWolf(size: 94) }
-                    Text("今天想做点什么？")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(Color.duskText)
-                    Text("我可以帮你跟进各个工作区的任务。")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.duskMuted)
-                }
-                .multilineTextAlignment(.center)
-                VStack(spacing: 6) {
-                    suggestion("汇总各项目的最新进展", "chart.bar")
-                    suggestion("整理需要我确认的事项", "checklist")
-                    suggestion("安排接下来的工作", "calendar")
-                }
-                .padding(.horizontal, 14)
-            }
-            .frame(maxWidth: 500)
-            Spacer(minLength: 12)
-            if let phase = controller.threadList.phase, phase == .workspaces {
-                SyncHint(phase.rawValue).padding(.horizontal, 20)
-            } else if let error = controller.threadList.error {
-                HStack {
-                    Text(error).font(.footnote).foregroundStyle(.red)
-                    Button("重试") { Task { await controller.refresh() } }
-                }.padding(.horizontal)
-            }
-            if let error = controller.agentError {
-                Text(error).font(.footnote).foregroundStyle(.red).padding(.horizontal)
-            }
-            Composer(isAgent: true, focus: $focused, text: $controller.agentDraft, sending: controller.startingAgent, ready: controller.isConnected) {
-                Task { _ = await controller.sendToAgent() }
-            }
-            .disabled(controller.startingAgent)
-            .padding(.bottom, 10)
-        }
-        .background(Color.duskCanvas.ignoresSafeArea())
-    }
-
-    private func suggestion(_ title: String, _ icon: String) -> some View {
-        Button {
-            controller.agentDraft = title
-            focused = true
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.subheadline)
-                    .foregroundStyle(Color.duskMuted)
-                    .frame(width: 24)
-                Text(title)
-                    .foregroundStyle(Color.duskText)
-                    .font(.subheadline.weight(.medium))
-                    .multilineTextAlignment(.leading)
-                Spacer()
-                Image(systemName: "arrow.up.left")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.duskMuted.opacity(0.65))
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 42)
-            .background(Color.duskSurface.opacity(0.75), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(controller.startingAgent || !controller.agentDraft.isEmpty)
-    }
-}
-
 struct SyncHint: View {
     let message: String
     @State private var slow = false
@@ -517,60 +425,6 @@ struct SyncHint: View {
             slow = false
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             slow = true
-        }
-    }
-}
-
-struct ConnectionDiagnostics: View {
-    @Environment(GatewayController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
-    private func ms(_ value: Int?) -> String { value.map { "\($0) ms" } ?? "暂无" }
-    private var measurements: [(String,String)] {
-        [
-            ("网络", controller.networkType),
-            ("建连与初始化", ms(controller.connectionMS)),
-            ("网关往返", ms(controller.probeMS)),
-            ("工作区列表", ms(controller.threadList.lastWorkspaceMS)),
-            ("工作区首屏", ms(controller.threadList.lastListMS)),
-            ("对话详情", ms(controller.threadDetail.lastLoadMS)),
-            ("Super Agent", ms(controller.agentDetail.lastLoadMS)),
-            ("发送确认", ms(controller.sendMS)),
-            ("本次会话重连", "\(controller.reconnects) 次")
-        ]
-    }
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(measurements, id: \.0) { name, value in
-                        LabeledContent(name, value: value).monospacedDigit()
-                    }
-                    Button(controller.checking ? "检测中…" : "检测并刷新") { controller.verifyConnection() }
-                        .disabled(controller.checking)
-                } footer: {
-                    Text("网关往返包含服务器处理时间。发送确认不含模型生成时间。")
-                }
-                Section("本地同步") {
-                    LabeledContent("工作区", value: "\(controller.threadList.workspaces.count)")
-                    LabeledContent("未归档对话", value: "\(controller.threadList.threads.count)")
-                    if let error = controller.threadList.cacheError ?? controller.threadDetail.cacheError ?? controller.agentDetail.cacheError {
-                        Text(error).foregroundStyle(.red)
-                    }
-                    Text(controller.threadList.allowHistory ? "优先更新最近对话，空闲时补齐历史。" : "当前网络仅优先更新近期对话，旧消息按需加载。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("近期连接事件") {
-                    ForEach(Array(controller.timeline.enumerated()), id: \.offset) { event in
-                        Text(event.element).font(.footnote).monospacedDigit()
-                    }
-                    ShareLink(item: (measurements.map { $0.0 + " " + $0.1 } + controller.timeline).joined(separator: "\n")) {
-                        Label("分享诊断记录", systemImage: "square.and.arrow.up")
-                    }
-                }
-            }
-            .scrollContentBackground(.hidden).background(Color.duskCanvas)
-            .navigationTitle("网络诊断").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("完成") { dismiss() } }
         }
     }
 }

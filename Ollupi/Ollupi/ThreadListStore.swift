@@ -5,8 +5,9 @@ import OllupiProtocol
 @Observable @MainActor
 final class ThreadListStore {
     private(set) var workspaces: [WorkspaceRow] = []
-    private(set) var threads: [ThreadRow] = []
-    private var archived: [ThreadRow] = []
+    private var index = ThreadIndex()
+    var threads: [ThreadRow] { index.threads }
+    private var archived: [ThreadRow] { index.archived }
     enum Phase: String {
         case workspaces = "正在加载工作区…"
         case threads = "正在更新当前工作区…"
@@ -24,7 +25,6 @@ final class ThreadListStore {
     private var scan = 0
     var visibleThread: String?
     private var warmed = Set<String>()
-    private var changed = Set<String>()
     private var changedWorkspaces = Set<String>()
     private var cache: ConversationCache?
     private var saveTask: Task<Void, Never>?
@@ -78,9 +78,7 @@ final class ThreadListStore {
         guard let snapshot else { return }
         workspaces = snapshot.workspaces
         selectedWorkspaceId = snapshot.selected
-        threads = snapshot.threads.filter { !$0.isArchived }
-        archived = snapshot.threads.filter(\.isArchived)
-        sortThreads()
+        index.restore(snapshot.threads)
     }
 
     func stopCacheWrites() {
@@ -134,7 +132,7 @@ final class ThreadListStore {
         scan += 1
         let token = scan
         syncTask?.cancel()
-        changed = []
+        index.beginScan()
         warmed = []
         error = nil
         let recent = Dictionary(grouping: threads, by: \.workspaceId).mapValues { $0.map(\.updatedAt).max()! }
@@ -179,7 +177,7 @@ final class ThreadListStore {
             guard token == scan else { return }
             if self.error == nil, let cache {
                 do { try await cache.prunePages(keeping: Set((threads + archived).map(\.id))) }
-                catch { cacheError = "本地历史清理失败" }
+                catch { if scan == token { cacheError = "本地历史清理失败" } }
             }
             guard token == scan, allowHistory else { return }
             await warm(client, rows: threads, limit: Int.max)
@@ -215,11 +213,13 @@ final class ThreadListStore {
     }
     private struct Page: Decodable {
         let data: [ThreadRow]
+        let seq: Int
         let hasMore: Bool
         let next: WireCursor?
 
         init(from decoder: Decoder) throws {
             let result = try ThreadListResult(from: decoder)
+            seq = result.seq
             data = result.data
             hasMore = result.hasMore
             struct Keys: Decodable { let data: [WireCursor] }
@@ -232,25 +232,18 @@ final class ThreadListStore {
         let begin = ContinuousClock.now
         let params = Request(workspaceId: id, after: cursor, archived: archive, limit: cursor == nil && !archive ? 20 : 100)
         let result: Page = try await client.request(MethodsName.threadList, params: params)
-        guard token == scan else { throw CancellationError() }
-        guard result.data.allSatisfy({ $0.workspaceId == id && $0.isArchived == archive }),
+        guard token == scan, workspaces.contains(where: { $0.id == id && $0.isAvailable }) else {
+            throw CancellationError()
+        }
+        let ids = Set(result.data.map(\.id))
+        guard ids.count == result.data.count,
+              result.data.allSatisfy({ $0.workspaceId == id && $0.isArchived == archive }),
               !result.hasMore || (result.data.last.map { !seen.contains($0.id) } ?? false)
         else { throw GatewayError.protocolError("无效的工作区分页") }
         if cursor == nil && !archive && (id == selectedWorkspaceId || phase == .threads) { lastListMS = begin.elapsedMS }
-        for row in result.data {
-            seen.insert(row.id)
-            if !changed.contains(row.id) { merge(row) }
-        }
-        if !result.hasMore {
-            let missing = (archive ? archived : threads).filter {
-                $0.workspaceId == id && !seen.contains($0.id) && !changed.contains($0.id)
-            }
-            for row in missing {
-                if archive { archived.removeAll { $0.id == row.id } }
-                else { threads.removeAll { $0.id == row.id } }
-            }
-        }
-        sortThreads()
+        seen.formUnion(ids)
+        index.apply(result.data, seq: result.seq, workspace: id, archived: archive,
+                    complete: result.hasMore ? nil : seen)
         persist()
         return result.next
     }
@@ -262,18 +255,18 @@ final class ThreadListStore {
         let recent = rows.filter { $0.workspaceId != hub }.sorted { $0.updatedAt > $1.updatedAt }
         for row in recent.prefix(limit) {
             guard !Task.isCancelled, limit != Int.max || allowHistory else { return }
-            guard row.id != visibleThread, !changed.contains(row.id), warmed.insert(row.id).inserted else { continue }
+            guard row.id != visibleThread, !index.changed.contains(row.id), warmed.insert(row.id).inserted else { continue }
             if await cache.isCurrent(row) { continue }
             do {
                 try Task.checkCancellation()
                 if limit == Int.max { try await Task.sleep(for: .milliseconds(300)) }
                 let page = try await client.threadRead(threadId: row.id, limit: 24)
                 try Task.checkCancellation()
-                guard page.thread.id == row.id, !changed.contains(row.id) else { continue }
+                guard page.thread.id == row.id, !index.changed.contains(row.id) else { continue }
                 try await cache.save(page)
             } catch is CancellationError { return }
             catch is URLError { return }
-            catch { cacheError = "部分对话暂未缓存" }
+            catch { if !Task.isCancelled { cacheError = "部分对话暂未缓存" } }
         }
     }
 
@@ -284,7 +277,7 @@ final class ThreadListStore {
             var current = await cache.page(row.id)
             var before = Int.max
             while let page = current, page.hasMore, let oldest = page.items.map(\.seq).min(),
-                  oldest > 0, oldest < before, !changed.contains(row.id) {
+                  oldest > 0, oldest < before, !index.changed.contains(row.id) {
                 guard allowHistory, !Task.isCancelled else { return }
                 before = oldest
                 if let cached = await cache.page(row.id, before: oldest) {
@@ -295,7 +288,7 @@ final class ThreadListStore {
                     try await Task.sleep(for: .milliseconds(300))
                     let earlier = try await client.threadRead(threadId: row.id, beforeSeq: oldest, limit: 100)
                     try Task.checkCancellation()
-                    guard earlier.thread.id == row.id, !changed.contains(row.id) else { break }
+                    guard earlier.thread.id == row.id, !index.changed.contains(row.id) else { break }
                     try await cache.save(earlier, before: oldest)
                     current = earlier
                 } catch { return }
@@ -310,7 +303,7 @@ final class ThreadListStore {
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
             guard let self, self.cache === cache else { return }
             do { try await cache.save(.init(workspaces: workspaces, threads: threads + archived, selected: selectedWorkspaceId)) }
-            catch { cacheError = "本地索引写入失败" }
+            catch { if self.cache === cache { cacheError = "本地索引写入失败" } }
         }
     }
 
@@ -320,36 +313,41 @@ final class ThreadListStore {
         workspaces.append(row)
         if !row.isAvailable {
             if selectedWorkspaceId == row.id { selectedWorkspaceId = nil }
-            threads.removeAll { $0.workspaceId == row.id }
-            archived.removeAll { $0.workspaceId == row.id }
+            index.removeWorkspace(row.id)
         }
         persist()
     }
 
-    private func merge(_ row: ThreadRow) {
-        threads.removeAll { $0.id == row.id }
-        archived.removeAll { $0.id == row.id }
-        if row.hubHistory == true || row.parentThreadId != nil ||
-            workspaces.contains(where: { $0.id == row.workspaceId && !$0.isAvailable }) { return }
-        if row.isArchived { archived.append(row) } else { threads.append(row) }
-    }
-
     func setCurrentHub(_ row: ThreadRow?, workspace: String) {
-        threads.removeAll { $0.workspaceId == workspace && $0.id != row?.id }
+        index.removeWorkspace(workspace)
         if let row { upsert(row) } else { persist() }
     }
 
+    // A thread/start response has no sequence. Its notification may already have arrived.
+    func insertStarted(_ row: ThreadRow) {
+        if !index.hasVersion(row.id) { upsert(row) }
+    }
+
     func upsert(_ row: ThreadRow) {
-        changed.insert(row.id)
-        merge(row)
-        sortThreads()
+        index.upsert(row)
         persist()
     }
 
-    func remove(threadId: String) {
-        changed.insert(threadId)
-        threads.removeAll { $0.id == threadId }
-        archived.removeAll { $0.id == threadId }
+    @discardableResult
+    func receive(_ change: ThreadChangedNotification) -> Bool {
+        guard index.accept(change) else { return false }
+        if let row = change.thread {
+            if !workspaces.contains(where: { $0.id == row.workspaceId && !$0.isAvailable }) {
+                upsert(row)
+            }
+        } else {
+            remove(threadId: change.threadId)
+        }
+        return true
+    }
+
+    private func remove(threadId: String) {
+        index.remove(threadId)
         if let cache { Task { try? await cache.remove(threadId) } }
         persist()
     }
@@ -363,36 +361,13 @@ final class ThreadListStore {
         lastWorkspaceMS = nil
         allowHistory = false
         visibleThread = nil
-        changed = []
         changedWorkspaces = []
         error = nil
         cacheError = nil
         workspaces = []
-        threads = []
-        archived = []
+        index = ThreadIndex()
         selectedWorkspaceId = nil
     }
-
-    private func sortThreads() {
-        func priority(_ status: ThreadStatus) -> Int {
-            switch status {
-            case .waitingOnApproval, .waitingOnUserInput, .waitingOnClient: 0
-            case .active: 1
-            case .idle: 2
-            }
-        }
-        threads.sort { lhs, rhs in
-            let a = priority(lhs.status), b = priority(rhs.status)
-            if a != b { return a < b }
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
-            return lhs.id > rhs.id
-        }
-    }
-}
-
-private extension ThreadRow {
-    var isArchived: Bool { archivedAt != nil && archivedAt != .null }
 }
 
 extension ContinuousClock.Instant {

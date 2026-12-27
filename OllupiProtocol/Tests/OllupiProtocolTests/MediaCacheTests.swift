@@ -64,8 +64,9 @@ private func mediaCache(_ folder: URL) -> MediaCache {
     await #expect(throws: MediaCache.Failure.oversized) {
         try await cache.file(for: large, scope: "d", offline: false)
     }
-    try await cache.forgetAll()
-    #expect(!FileManager.default.fileExists(atPath: dir.path))
+    try await cache.clear(scope: "a")
+    #expect(!FileManager.default.fileExists(atPath: first.path))
+    #expect(try await cache.bytes(scope: "c") > 0)
 }
 
 @Test func clearingLocalCopiesPreservesDraftsAndOtherProfiles() async throws {
@@ -88,4 +89,19 @@ private func mediaCache(_ folder: URL) -> MediaCache {
     #expect(try await db.messageBytes() == 0)
     #expect(await db.snapshot() == nil)
     #expect(await db.drafts()?.agent == "draft")
+}
+
+@Test func forgettingOneConnectionPreservesOtherDrafts() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    for key in ["one", "two"] {
+        let cache = try ConversationCache(key: key, folder: dir)
+        try await cache.save(ConversationCache.Drafts(agent: key, threads: [:]))
+    }
+    try ConversationCache.forget(key: "one", folder: dir)
+    try ConversationCache.forget(key: "one", folder: dir)
+    let forgotten = try ConversationCache(key: "one", folder: dir)
+    let kept = try ConversationCache(key: "two", folder: dir)
+    #expect(await forgotten.drafts() == nil)
+    #expect(await kept.drafts()?.agent == "two")
 }

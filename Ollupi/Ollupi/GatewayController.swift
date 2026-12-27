@@ -3,10 +3,7 @@ import Observation
 import Network
 import OllupiProtocol
 
-/// Owns the `GatewaySession` and fans its state and events out into the
-/// stores. Also mirrors the client's pending approvals and user-input
-/// requests, which arrive without a notification and are polled while
-/// connected.
+/// Coordinates connection changes and dispatches gateway events to the active stores.
 @Observable
 @MainActor
 final class GatewayController {
@@ -16,38 +13,40 @@ final class GatewayController {
     private(set) var serverInfo: GatewayClient.ServerInfoView?
     var lastError: String?
     var path: [String] = [] { didSet { threadList.visibleThread = path.last } }
-    var drafts: [String: String] = [:] { didSet { saveDrafts() } }
-    var agentDraft = "" { didSet { saveDrafts() } }
+    private(set) var drafts = ConversationDrafts()
+    var draftWorkspaceID: String? {
+        didSet { if draftWorkspaceID != oldValue { threadDetail.chosenConnection = nil } }
+    }
     var agentError: String?
-    private(set) var startingAgent = false
-    private var agentRequest: (text: String, id: String, thread: ThreadRow?)?
-    var draftWorkspaceID: String?
-    private var draftRequest: (text: String, connection: String?, id: String)?
+    var startingAgent: Bool { drafts.isSending(.agent) }
+    var agentRequest: (id: String, thread: ThreadRow?)?
     private var pendingSettings: ConnectionSettings?
-    private var sending: Set<String> = []
-    private var retries: [String: (text: String, connection: String?, id: String)] = [:]
     private(set) var models: ModelListResult?
 
     let threadList = ThreadListStore()
     let threadDetail = ThreadDetailStore()
     let agentDetail = ThreadDetailStore()
-    private var agentVersion = 0
-    private var activeHub: WorkspaceRow? {
+    var agentVersion = 0
+    var activeHub: WorkspaceRow? {
         threadList.workspaces.first { $0.kind == .hub && ($0.archivedAt == nil || $0.archivedAt == .null) }
     }
 
-    /// Approvals and user-input questions waiting on this client.
-    private(set) var approvals: [PendingApproval] = []
-    private(set) var pendingInputs: [PendingUserInput] = []
-
+    private(set) var requests = PendingRequests()
     private var session: GatewaySession?
-    private var client: GatewayClient?
+    private(set) var client: GatewayClient? {
+        didSet {
+            guard oldValue !== client else { return }
+            requests.stop()
+            if let client {
+                requests = PendingRequests(client: client) { [weak self] message in self?.lastError = message }
+            }
+        }
+    }
     private var observerTasks: [Task<Void, Never>] = []
     private var refreshTask: Task<Void, Never>?
     private var refreshVersion = 0
     private var storage: ConversationCache?
     private var cacheTask: Task<Void,Never>?
-    private var draftTask: Task<Void,Never>?
     private var monitor: NWPathMonitor?
     private var probeTask: Task<Void,Never>?
     private var attemptStarted = ContinuousClock.now
@@ -55,14 +54,14 @@ final class GatewayController {
     private var cachedUI = false
     private(set) var connectionMS: Int?
     private(set) var probeMS: Int?
-    private(set) var sendMS: Int?
+    var sendMS: Int?
     private(set) var networkType = "检测中"
     private(set) var timeline: [String] = []
     private(set) var checking = false
     private(set) var reconnects = 0
     private var reconnectStart: ContinuousClock.Instant?
     private var previousPath: NWPath?
-    private var profile: ConnectionSettings?
+    private(set) var profile: ConnectionSettings?
     private var retryTask: Task<Void,Never>?
 
     func cacheSizes() async throws -> (messages: Int, media: Int) {
@@ -85,58 +84,9 @@ final class GatewayController {
 
     var mediaScope: String? { profile?.cacheKey }
 
-    func mediaRequest(workspaceID: String?, environmentID: String?, path: String,
-                      threadID: String?, attachmentID: String?) -> URLRequest? {
-        guard let profile, !profile.token.isEmpty,
-              let wsURL = try? gatewayWebSocketURL(from: profile.address),
-              var components = URLComponents(url: wsURL, resolvingAgainstBaseURL: false)
-        else { return nil }
-        components.scheme = (components.scheme == "wss") ? "https" : "http"
-        components.query = nil
-        components.fragment = nil
-        let parts: [String]
-        if let threadID, let attachmentID {
-            parts = ["attachments", threadID, attachmentID]
-        } else if let workspaceID {
-            let file = path.split(separator: "/").map(String.init)
-            guard !file.isEmpty else { return nil }
-            parts = ["workspaces", workspaceID, "files"] + file
-            if let environmentID, !environmentID.isEmpty {
-                components.queryItems = [URLQueryItem(name: "environmentId", value: environmentID)]
-            }
-        } else { return nil }
-        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%"))
-        components.percentEncodedPath = "/" + parts.map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
-            .joined(separator: "/")
-        guard let url = components.url else { return nil }
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(profile.token)", forHTTPHeaderField: "Authorization")
-        if !profile.clientID.isEmpty && !profile.secret.isEmpty {
-            req.setValue(profile.clientID, forHTTPHeaderField: "CF-Access-Client-Id")
-            req.setValue(profile.secret, forHTTPHeaderField: "CF-Access-Client-Secret")
-        }
-        return req
-    }
-
     private func log(_ event: String) {
         let time = Date().formatted(date: .omitted, time: .standard)
         timeline = Array((["\(time)  \(event)"] + timeline).prefix(30))
-    }
-
-    private func saveDrafts() {
-        guard let storage else { return }
-        draftTask?.cancel()
-        draftTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            guard let self, self.storage === storage else { return }
-            await flushDrafts()
-        }
-    }
-
-    private func flushDrafts() async {
-        guard let storage else { return }
-        do { try await storage.save(.init(agent: agentDraft, threads: drafts.filter { !$0.value.isEmpty })) }
-        catch { threadList.cacheError = "草稿写入失败" }
     }
 
     private func prepareCache(_ settings: ConnectionSettings) {
@@ -148,16 +98,14 @@ final class GatewayController {
             agentDetail.storage = cache
             cacheTask = Task { [weak self] in
                 guard let self else { return }
-                await threadList.prepare(cache)
-                let saved = await cache.drafts()
                 guard self.storage === cache else { return }
-                if let saved {
-                    drafts.merge(saved.threads) { existing, _ in existing }
-                    if agentDraft.isEmpty { agentDraft = saved.agent }
-                }
+                await threadList.prepare(cache)
+                guard self.storage === cache else { return }
+                await drafts.restore(from: cache)
+                guard self.storage === cache else { return }
                 cachedUI = !threadList.workspaces.isEmpty
                 if let hub = activeHub, let row = threadList.threads.first(where: { $0.workspaceId == hub.id }),
-                   agentDetail.threadId == nil, agentDraft.isEmpty {
+                   agentDetail.threadId == nil, drafts[.agent].isEmpty {
                     await agentDetail.load(client: nil, threadId: row.id)
                 }
             }
@@ -195,7 +143,7 @@ final class GatewayController {
     func background() {
         backgrounded = true
         threadList.cancelLoading()
-        Task { await flushDrafts() }
+        Task { [drafts] in await drafts.flush() }
     }
 
     func foreground() {
@@ -235,7 +183,6 @@ final class GatewayController {
         guard let profile, let url = try? gatewayWebSocketURL(from: profile.address) else { return }
         connect(url: url, settings: profile)
     }
-    private var pollTask: Task<Void, Never>?
 
     var isConnected: Bool {
         if case .connected = state { return true }
@@ -260,6 +207,13 @@ final class GatewayController {
     func connect(url: URL, settings: ConnectionSettings) {
         teardownObservers()
         if let previous = session { Task { await previous.stop() } }
+        client = nil
+        cancelRefresh()
+        if let profile, profile.cacheKey != settings.cacheKey {
+            serverInfo = nil
+            Task { [drafts] in await drafts.flush() }
+            clearData()
+        }
         lastError = nil
         profile = settings
         attemptStarted = .now
@@ -289,7 +243,7 @@ final class GatewayController {
 
     func disconnect() async {
         UserDefaults.standard.set(true, forKey: "ollupi.manuallyDisconnected")
-        await flushDrafts()
+        let previousDrafts = drafts
         teardownObservers()
         let session = self.session
         self.session = nil
@@ -297,9 +251,8 @@ final class GatewayController {
         serverInfo = nil
         state = .disconnected
         lastError = nil
-        approvals = []
-        pendingInputs = []
         clearData()
+        await previousDrafts.flush()
         await session?.stop()
     }
 
@@ -310,7 +263,7 @@ final class GatewayController {
         previousPath = nil
         profile = nil
         cacheTask?.cancel()
-        draftTask?.cancel()
+        cacheTask = nil
         cachedUI = false
         storage = nil
         timeline = []
@@ -321,13 +274,11 @@ final class GatewayController {
         sendMS = nil
         pendingSettings = nil
         path = []
-        agentDraft = ""
+        draftWorkspaceID = nil
         agentError = nil
         agentRequest = nil
-        drafts = [:]
-        retries = [:]
+        drafts = ConversationDrafts()
         models = nil
-        sending = []
         cancelRefresh()
         agentDetail.clearSession()
         threadList.reset()
@@ -340,23 +291,19 @@ final class GatewayController {
         checking = false
         observerTasks.forEach { $0.cancel() }
         observerTasks.removeAll()
-        pollTask?.cancel()
-        pollTask = nil
     }
 
     private func handleState(_ newState: GatewaySession.State) {
         state = newState
         switch newState {
         case .connected:
-            Task { await onConnected() }
+            guard let session else { return }
+            Task { await onConnected(session) }
         case .failed(let message):
             cancelRefresh()
             probeTask?.cancel()
             checking = false
             client = nil
-            pollTask?.cancel()
-            approvals = []
-            pendingInputs = []
             if let failed = session {
                 session = nil
                 Task { await failed.stop() }
@@ -376,6 +323,7 @@ final class GatewayController {
                 }
             } else {
                 serverInfo = nil
+                Task { [drafts] in await drafts.flush() }
                 clearData()
                 lastError = message
             }
@@ -390,14 +338,11 @@ final class GatewayController {
             checking = false
             cancelRefresh()
             client = nil
-            approvals = []
-            pendingInputs = []
-            pollTask?.cancel()
         }
     }
 
-    private func onConnected() async {
-        guard let session, let current = await session.currentClient() else { return }
+    private func onConnected(_ session: GatewaySession) async {
+        guard self.session === session, let current = await session.currentClient() else { return }
         guard self.session === session, isConnected else { return }
         client = current
         let info = await current.serverInfoView()
@@ -413,8 +358,9 @@ final class GatewayController {
         lastError = nil
         if let settings = pendingSettings, !settings.save() { lastError = "无法保存连接到钥匙串。" }
         pendingSettings = nil
-        startPolling()
         Task { await reloadModels() }
+        await requests.refresh()
+        guard client === current else { return }
         await refresh()
     }
 
@@ -458,7 +404,7 @@ final class GatewayController {
             if hub == nil || hub != activeHub?.id { await syncAgent(refresh: true) }
             await detailTask.value
             await agentTask.value
-            if client === current { await refreshRequests() }
+            if client === current { await requests.refresh() }
         }
         refreshTask = task
         await task.value
@@ -468,19 +414,6 @@ final class GatewayController {
     func reloadDetail(_ store: ThreadDetailStore) async {
         guard let client, let id = store.threadId else { return }
         await store.load(client: client, threadId: id)
-    }
-
-    /// Approvals and user-input requests park inside the client with no event,
-    /// so mirror them periodically while connected.
-    private func startPolling() {
-        pollTask?.cancel()
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { break }
-                await self?.refreshRequests()
-            }
-        }
     }
 
     // MARK: Events
@@ -498,8 +431,8 @@ final class GatewayController {
                 models = ModelListResult(data: note.data, default: note.default, seq: note.seq)
             }
         case .threadChanged(let note):
+            guard threadList.receive(note) else { return }
             if let thread = note.thread {
-                threadList.upsert(thread)
                 deliver(event, to: note.threadId)
                 if isHub(thread.workspaceId) && thread.parentThreadId == nil {
                     let current = thread.hubHistory != true && (thread.archivedAt == nil || thread.archivedAt == .null)
@@ -508,8 +441,7 @@ final class GatewayController {
                     }
                 }
             } else {
-                threadList.remove(threadId: note.threadId)
-                drafts[note.threadId] = nil
+                drafts.forget(note.threadId)
                 if threadDetail.threadId == note.threadId { path = [] }
                 if agentDetail.threadId == note.threadId { agentVersion += 1 }
                 agentDetail.forget(note.threadId)
@@ -525,22 +457,13 @@ final class GatewayController {
         default:
             break
         }
-        await refreshRequests()
+        await requests.refresh()
     }
 
     private func deliver(_ event: GatewayEvent, to id: String) {
         for detail in [agentDetail, threadDetail] where detail.threadId == id {
             detail.receive(event)
         }
-    }
-
-    private func refreshRequests() async {
-        guard let client else { return }
-        let pending = await client.currentApprovals()
-        let inputs = await client.currentUserInputs()
-        guard self.client === client else { return }
-        approvals = pending
-        pendingInputs = inputs
     }
 
     // MARK: Workspaces and threads
@@ -565,7 +488,7 @@ final class GatewayController {
                 agentDetail.reset()
                 return
             }
-            if agentDetail.threadId == nil && !agentDraft.isEmpty { return }
+            if agentDetail.threadId == nil && !drafts[.agent].isEmpty { return }
             if refresh || agentDetail.threadId != row.id { await openAgent(row.id) }
         } catch {
             guard self.client === client, version == agentVersion else { return }
@@ -573,7 +496,7 @@ final class GatewayController {
         }
     }
 
-    private func openAgent(_ id: String) async {
+    func openAgent(_ id: String) async {
         guard let client else { return }
         agentError = nil
         await agentDetail.load(client: client, threadId: id)
@@ -592,196 +515,13 @@ final class GatewayController {
         threadList.workspaces.contains { $0.id == id && $0.kind == .hub }
     }
 
-    func sendToAgent() async -> Bool {
-        let text = agentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let client, isConnected, !startingAgent, !text.isEmpty else { return false }
-        agentVersion += 1
-        startingAgent = true
-        agentError = nil
-        defer { startingAgent = false }
-        do {
-            let hub: WorkspaceRow
-            if let existing = activeHub {
-                hub = existing
-            } else {
-                hub = try await client.startHub()
-                guard self.client === client else { return false }
-                threadList.upsertWorkspace(hub)
-            }
-            guard hub.kind == .hub else { throw GatewayError.protocolError("服务器未提供 Super Agent 工作区") }
-            // Retry the original operation even when an interrupted start has
-            // since appeared in thread/list. Its UUID is the idempotency key.
-            if agentRequest?.text != text {
-                let current = try await client.currentHubThread(workspaceID: hub.id)
-                guard self.client === client else { return false }
-                agentRequest = (text, UUID().uuidString.lowercased(), current)
-            }
-            guard let request = agentRequest else { return false }
-            let row: ThreadRow
-            if let current = request.thread {
-                _ = try await client.turnStart(threadId: current.id, input: [UserInput(text: text, type: "text")],
-                                               clientRequestId: request.id)
-                row = current
-            } else {
-                row = try await client.startConversation(workspaceID: hub.id, id: request.id, text: text)
-            }
-            guard self.client === client else { return false }
-            if agentDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { agentDraft = "" }
-            agentRequest = nil
-            if row.hubHistory == true || (row.archivedAt != nil && row.archivedAt != .null) {
-                agentDetail.reset()
-                Task { await syncAgent() }
-            } else {
-                await openAgent(row.id)
-            }
-            return true
-        } catch {
-            guard self.client === client else { return false }
-            agentError = "未能确认发送，草稿已保留。\(error.localizedDescription)"
-            return false
-        }
-    }
-
     func newThread() {
         draftWorkspaceID = threadList.selectedWorkspaceId
-        draftRequest = nil
         threadDetail.reset()
         path = [Self.draftThreadID]
     }
 
-    func loadOlderItems(in threadDetail: ThreadDetailStore) async {
-        guard let threadId = threadDetail.threadId,
-            let oldest = threadDetail.items.map(\.seq).min() else { return }
-        do {
-            if let page = await storage?.page(threadId, before: oldest), threadDetail.threadId == threadId {
-                threadDetail.prepend(page: page)
-                return
-            }
-            guard let client else { lastError = "更早的消息尚未缓存"; return }
-            let page = try await client.threadRead(threadId: threadId, beforeSeq: oldest, limit: 100)
-            guard self.client === client else { return }
-            try? await storage?.save(page, before: oldest)
-            guard threadDetail.threadId == threadId else { return }
-            threadDetail.prepend(page: page)
-        } catch {
-            lastError = "Load older items failed: \(error.localizedDescription)"
-        }
-    }
-
-    // MARK: Turns
-
-    func isSending(_ id: String) -> Bool { sending.contains(id) }
-
-    func send(text: String, threadId: String, in detail: ThreadDetailStore) async {
-        guard let client, isConnected else { return }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, sending.insert(threadId).inserted else { return }
-        defer { sending.remove(threadId) }
-        let connection = detail.chosenConnection
-        if threadId == Self.draftThreadID {
-            let key: String
-            if let previous = draftRequest, previous.text == trimmed, previous.connection == connection {
-                key = previous.id
-            } else {
-                key = UUID().uuidString.lowercased()
-            }
-            draftRequest = (trimmed, connection, key)
-            let start = ContinuousClock.now
-            do {
-                let row = try await client.startConversation(
-                    workspaceID: draftWorkspaceID,
-                    id: key,
-                    text: trimmed,
-                    connection: connection
-                )
-                guard self.client === client else { return }
-                sendMS = start.elapsedMS
-                draftRequest = nil
-                threadList.upsert(row)
-                if drafts[threadId] == text { drafts[threadId] = nil }
-                if detail.chosenConnection == connection { detail.chosenConnection = nil }
-                if path.last == Self.draftThreadID {
-                    path = [row.id]
-                    await threadDetail.load(client: client, threadId: row.id)
-                }
-            } catch {
-                if self.client === client { lastError = "发送失败，草稿已保留：\(error.localizedDescription)" }
-            }
-            return
-        }
-        guard detail.threadId == threadId else { return }
-        let previous = retries[threadId]
-        let key: String
-        if let previous, previous.text == text, previous.connection == connection { key = previous.id }
-        else { key = UUID().uuidString.lowercased() }
-        retries[threadId] = (text, connection, key)
-        let start = ContinuousClock.now
-        do {
-            _ = try await client.turnStart(
-                threadId: threadId,
-                input: [UserInput(text: trimmed, type: "text")],
-                connection: connection,
-                clientRequestId: key
-            )
-            guard self.client === client else { return }
-            sendMS = start.elapsedMS
-            retries[threadId] = nil
-            if detail.threadId == threadId, detail.chosenConnection == connection { detail.chosenConnection = nil }
-            if drafts[threadId] == text { drafts[threadId] = nil }
-        } catch {
-            if self.client === client { lastError = "发送失败，草稿已保留：\(error.localizedDescription)" }
-        }
-    }
-
-    func interrupt(in threadDetail: ThreadDetailStore) async {
-        guard let client, let threadId = threadDetail.threadId,
-            let turn = threadDetail.activeTurn else { return }
-        do {
-            try await client.turnInterrupt(threadId: threadId, turnId: turn.id)
-        } catch {
-            lastError = "Interrupt failed: \(error.localizedDescription)"
-        }
-    }
-
-    // MARK: Approvals and user input
-
-    func approvals(forThreadId threadId: String?) -> [PendingApproval] {
-        guard let threadId else { return [] }
-        return approvals.filter { $0.request.threadId == threadId }
-    }
-
-    func pendingInputs(forThreadId threadId: String?) -> [PendingUserInput] {
-        guard let threadId else { return [] }
-        return pendingInputs.filter { $0.request.threadId == threadId }
-    }
-
-    func respond(to approval: PendingApproval, decision: Decision) async {
-        guard let client else { return }
-        do {
-            try await client.resolveApproval(approvalId: approval.approvalId, decision: decision)
-            approvals.removeAll { $0.id == approval.id }
-        } catch {
-            lastError = "Approval failed: \(error.localizedDescription)"
-        }
-    }
-
-    func respond(to input: PendingUserInput, answers: UserInputAnswers) async {
-        guard let client else { return }
-        do {
-            try await client.resolveUserInput(itemId: input.itemId, answers: answers)
-            pendingInputs.removeAll { $0.id == input.id }
-        } catch {
-            lastError = "Answer failed: \(error.localizedDescription)"
-        }
-    }
-
-    func skipInput(_ input: PendingUserInput) async {
-        guard let client else { return }
-        do {
-            try await client.resolveUserInput(itemId: input.itemId, answers: [:], skipped: true)
-            pendingInputs.removeAll { $0.id == input.id }
-        } catch {
-            lastError = "Skip failed: \(error.localizedDescription)"
-        }
+    func loadOlderItems(in detail: ThreadDetailStore) async {
+        await detail.loadOlder(client: client)
     }
 }

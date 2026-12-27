@@ -45,7 +45,7 @@ final class ThreadDetailStore {
                                     seq: lastSequence, thread: thread, turns: turns.filter { ids.contains($0.id) })
         Task { [weak self] in
             do { try await storage.save(page) }
-            catch { self?.cacheError = "对话缓存写入失败" }
+            catch { if self?.storage === storage { self?.cacheError = "对话缓存写入失败" } }
         }
     }
 
@@ -81,7 +81,7 @@ final class ThreadDetailStore {
         isLoading = true
         error = nil
         buffered = []
-        if thread == nil, let saved = await storage?.page(threadId), request == generation {
+        if thread == nil, let saved = await storage?.page(threadId), request == generation, saved.thread.id == threadId {
             thread = saved.thread
             items = saved.items
             turns = saved.turns
@@ -134,13 +134,13 @@ final class ThreadDetailStore {
         case .threadChanged(let note) where note.seq > seq && note.threadId == threadId:
             lastSequence = max(lastSequence, note.seq)
             thread = note.thread
-        case .itemChanged(let note) where note.seq > seq:
+        case .itemChanged(let note) where note.threadId == threadId && note.seq > seq:
             lastSequence = max(lastSequence, note.seq)
             upsert(note.item)
-        case .turnChanged(let note) where note.seq > seq:
+        case .turnChanged(let note) where note.threadId == threadId && note.seq > seq:
             lastSequence = max(lastSequence, note.seq)
             upsertTurn(note.turn)
-        case .itemDelta(let note): apply(delta: note); return
+        case .itemDelta(let note) where note.threadId == threadId: apply(delta: note); return
         default: return
         }
         saveTask?.cancel()
@@ -150,8 +150,32 @@ final class ThreadDetailStore {
         }
     }
 
+    func loadOlder(client: GatewayClient?) async {
+        guard let id = threadId, let oldest = items.first?.seq else { return }
+        let request = generation
+        let cache = storage
+        func stillOpen() -> Bool {
+            request == generation && threadId == id && storage === cache && items.first?.seq == oldest
+        }
+        do {
+            let cached = await cache?.page(id, before: oldest)
+            guard stillOpen() else { return }
+            if let cached, cached.thread.id == id {
+                prepend(page: cached)
+                return
+            }
+            guard let client else { error = "更早的消息尚未缓存"; return }
+            let page = try await client.threadRead(threadId: id, beforeSeq: oldest, limit: 100)
+            guard stillOpen(), page.thread.id == id else { return }
+            prepend(page: page)
+            try? await cache?.save(page, before: oldest)
+        } catch {
+            if stillOpen() { self.error = "更早的消息加载失败：\(error.localizedDescription)" }
+        }
+    }
+
     /// Merges an older page fetched via `threadRead(beforeSeq:)`.
-    func prepend(page: ThreadPageResult) {
+    private func prepend(page: ThreadPageResult) {
         hasMore = page.hasMore
         let knownTurns = Set(turns.map(\.id))
         turns = page.turns.filter { !knownTurns.contains($0.id) } + turns

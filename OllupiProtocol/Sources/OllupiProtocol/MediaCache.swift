@@ -25,13 +25,6 @@ public actor MediaCache {
         self.session = session
     }
 
-    public func forgetAll() throws {
-        for url in pending.keys { generations[String(url.lastPathComponent.prefix(64)), default: 0] += 1 }
-        pending.values.forEach { $0.cancel() }
-        pending.removeAll()
-        if fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
-    }
-
     private func prefix(_ scope: String) -> String {
         SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
     }

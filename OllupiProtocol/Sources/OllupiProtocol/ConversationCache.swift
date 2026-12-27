@@ -41,8 +41,7 @@ public actor ConversationCache {
         properties.isExcludedFromBackup = true
         try dir.setResourceValues(properties)
         #endif
-        let filename = Data(key.utf8).map { String(format: "%02x", $0) }.joined()
-        let path = dir.appending(path: filename + ".sqlite").path
+        let path = dir.appending(path: Self.filename(key)).path
         guard sqlite3_open(path, &database.handle) == SQLITE_OK,
               sqlite3_exec(database.handle, """
                 PRAGMA busy_timeout=2000;
@@ -56,10 +55,17 @@ public actor ConversationCache {
         #endif
     }
 
-    public static func forgetAll() throws {
-        let fm = FileManager.default
-        for url in [folder, URL.cachesDirectory.appending(path:"ollupi-index-v1.json")] where fm.fileExists(atPath: url.path) {
-            try fm.removeItem(at: url)
+    private static func filename(_ key: String) -> String {
+        Data(key.utf8).map { String(format: "%02x", $0) }.joined() + ".sqlite"
+    }
+
+    /// Only the disconnected account owns these files. Other accounts can share the folder.
+    public static func forget(key: String, folder: URL? = nil) throws {
+        let directory = folder ?? Self.folder
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let file = directory.appending(path: filename(key) + suffix)
+            do { try FileManager.default.removeItem(at: file) }
+            catch CocoaError.fileNoSuchFile { continue }
         }
     }
 

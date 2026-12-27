@@ -9,7 +9,14 @@ The app uses **Swift 6**, **SwiftUI**, and the local [OllupiProtocol](../OllupiP
 | Connection & session | [ConnectionView.swift](../Ollupi/Ollupi/ConnectionView.swift), [GatewayController.swift](../Ollupi/Ollupi/GatewayController.swift) |
 | Inbox, workspaces & settings | [ThreadListView.swift](../Ollupi/Ollupi/ThreadListView.swift), [ThreadListStore.swift](../Ollupi/Ollupi/ThreadListStore.swift), [SettingsTab.swift](../Ollupi/Ollupi/SettingsTab.swift) |
 | Chat, composer & Markdown | [ThreadDetailView.swift](../Ollupi/Ollupi/ThreadDetailView.swift), [ItemRowView.swift](../Ollupi/Ollupi/ItemRowView.swift), [ThreadDetailStore.swift](../Ollupi/Ollupi/ThreadDetailStore.swift) |
-| Approvals & questions | [ApprovalSheet.swift](../Ollupi/Ollupi/ApprovalSheet.swift), [UserInputSheet.swift](../Ollupi/Ollupi/UserInputSheet.swift) |
+| Drafts & sends | [ConversationDrafts.swift](../Ollupi/Ollupi/ConversationDrafts.swift), [ConversationActions.swift](../Ollupi/Ollupi/ConversationActions.swift) |
+| List reconciliation | [ThreadIndex.swift](../Ollupi/Ollupi/ThreadIndex.swift) |
+| Reply formatting & media | [ReplyMarkdown.swift](../Ollupi/Ollupi/ReplyMarkdown.swift), [ReplyText.swift](../Ollupi/Ollupi/ReplyText.swift), [WorkspaceMediaView.swift](../Ollupi/Ollupi/WorkspaceMediaView.swift) |
+| Approvals & questions | [PendingRequests.swift](../Ollupi/Ollupi/PendingRequests.swift), [ApprovalSheet.swift](../Ollupi/Ollupi/ApprovalSheet.swift), [UserInputSheet.swift](../Ollupi/Ollupi/UserInputSheet.swift) |
+
+## State ownership
+
+A reconnect keeps drafts and retry IDs. Switching connections creates a fresh draft store and resets navigation. Each WebSocket has its own approvals and input requests. The inbox reconciles every page with the latest sequence for each thread, including deletions. The detail store checks its load generation before adding older messages.
 
 ## Build and test
 

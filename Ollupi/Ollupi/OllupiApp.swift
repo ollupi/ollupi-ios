@@ -86,6 +86,7 @@ struct RootView: View {
         Group {
             if controller.showsMainUI {
                 AppTabs()
+                    .id(ObjectIdentifier(controller.drafts))
                     .safeAreaInset(edge: .top) {
                         if !controller.isConnected {
                             HStack(spacing: 12) {

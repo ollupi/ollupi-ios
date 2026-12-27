@@ -9,6 +9,7 @@ struct ConnectionView: View {
 
     @State private var access: Bool
     @State private var confirmForget = false
+    @State private var forgetting = false
     @FocusState private var focused: Field?
     private enum Field { case address, token, id, secret }
     private var busy: Bool { controller.state == .connecting }
@@ -175,14 +176,23 @@ struct ConnectionView: View {
                     Button("完成") { focused = nil }
                 }
             }
-            .confirmationDialog("删除本机保存的服务器、凭据、所有离线对话、媒体缓存和草稿？", isPresented: $confirmForget, titleVisibility: .visible) {
+            .disabled(forgetting)
+            .confirmationDialog("删除当前连接的凭据、离线对话、媒体缓存和草稿？其他连接的数据会保留。", isPresented: $confirmForget, titleVisibility: .visible) {
                 Button("忘记此服务器", role: .destructive) {
-                    ConnectionSettings.forget()
-                    form = ConnectionSettings()
-                    savedAddress = ""
-                    access = false
-                    validation = ""
-                    controller.lastError = nil
+                    forgetting = true
+                    Task {
+                        defer { forgetting = false }
+                        do {
+                            try await ConnectionSettings.forget()
+                            form = ConnectionSettings()
+                            savedAddress = ""
+                            access = false
+                            validation = ""
+                            controller.lastError = nil
+                        } catch {
+                            validation = "未能完全清除本机数据，请重试。"
+                        }
+                    }
                 }
                 Button("取消", role: .cancel) {}
             }

@@ -51,10 +51,15 @@ struct ConnectionSettings: Codable {
         UserDefaults.standard.removeObject(forKey: "ollupi.gatewayURL")
     }
 
-    static func forget() {
-        try? ConversationCache.forgetAll()
-        Task { try? await MediaCache.shared.forgetAll() }
-        SecItemDelete(query("connection-v2") as CFDictionary)
+    static func forget() async throws {
+        let saved = load()
+        guard !saved.address.isEmpty else { throw CocoaError(.fileReadUnknown) }
+        try await MediaCache.shared.clear(scope: saved.cacheKey)
+        try ConversationCache.forget(key: saved.cacheKey)
+        let status = SecItemDelete(query("connection-v2") as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
         clearLegacy()
     }
 }
@@ -63,5 +68,38 @@ extension ConnectionSettings {
     var cacheKey: String {
         let data = (try? JSONEncoder().encode([address, token, clientID, secret])) ?? Data()
         return Data(SHA256.hash(data: data)).base64EncodedString()
+    }
+
+    func mediaRequest(workspaceID: String?, environmentID: String?, path: String,
+                      threadID: String?, attachmentID: String?) -> URLRequest? {
+        guard !token.isEmpty,
+              let wsURL = try? gatewayWebSocketURL(from: address),
+              var components = URLComponents(url: wsURL, resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.scheme = (components.scheme == "wss") ? "https" : "http"
+        components.query = nil
+        components.fragment = nil
+        let parts: [String]
+        if let threadID, let attachmentID {
+            parts = ["attachments", threadID, attachmentID]
+        } else if let workspaceID {
+            let file = path.split(separator: "/").map(String.init)
+            guard !file.isEmpty else { return nil }
+            parts = ["workspaces", workspaceID, "files"] + file
+            if let environmentID, !environmentID.isEmpty {
+                components.queryItems = [URLQueryItem(name: "environmentId", value: environmentID)]
+            }
+        } else { return nil }
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/%"))
+        components.percentEncodedPath = "/" + parts.map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+            .joined(separator: "/")
+        guard let url = components.url else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if !clientID.isEmpty && !secret.isEmpty {
+            req.setValue(clientID, forHTTPHeaderField: "CF-Access-Client-Id")
+            req.setValue(secret, forHTTPHeaderField: "CF-Access-Client-Secret")
+        }
+        return req
     }
 }

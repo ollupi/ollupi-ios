@@ -20,6 +20,10 @@ struct ThreadDetailView: View {
         threadID == GatewayController.draftThreadID
     }
 
+    private var target: ConversationDrafts.Target {
+        isDraft ? .new(workspace: controller.draftWorkspaceID) : .thread(threadID)
+    }
+
     private var isAgent: Bool {
         if detail === controller.agentDetail { return true }
         guard !isDraft, let thread = detail.thread else { return false }
@@ -27,8 +31,11 @@ struct ThreadDetailView: View {
     }
 
     var body: some View {
-        let approval = isDraft ? nil : controller.approvals(forThreadId: threadID).first
-        let input = isDraft ? nil : controller.pendingInputs(forThreadId: threadID).first
+        let target = self.target
+        let drafts = controller.drafts
+        let requests = controller.requests
+        let approval = isDraft ? nil : requests.approval(for: threadID)
+        let input = isDraft ? nil : requests.input(for: threadID)
         let pinned = Set([approval?.itemId, input?.itemId].compactMap { $0 })
         let entries = isDraft ? [] : ConversationEntry.timeline(detail.items)
         let empty = isDraft || (entries.isEmpty && !detail.hasMore && detail.activeTurn == nil && pinned.isEmpty)
@@ -100,12 +107,14 @@ struct ThreadDetailView: View {
                     }
                 }.font(.subheadline).padding(.horizontal, 20).padding(.top, 4)
             }
-            Composer(isAgent: isAgent, focus: $focused, text: Binding(get: { controller.drafts[threadID] ?? "" }, set: { controller.drafts[threadID] = $0 }),
-                     sending: controller.isSending(threadID),
+            Composer(isAgent: isAgent, focus: $focused, text: Binding(get: { drafts[target] }, set: { drafts[target] = $0 }),
+                     sending: controller.drafts.isSending(target),
                      ready: controller.isConnected && (isDraft || (!detail.isLoading && detail.thread != nil))) {
-                let text = controller.drafts[threadID] ?? ""
                 following = true
-                Task { await controller.send(text: text, threadId: threadID, in: detail) }
+                Task {
+                    guard drafts === controller.drafts else { return }
+                    await controller.send(to: target, in: detail)
+                }
             }
         }
         .frame(maxWidth: 760)
@@ -123,19 +132,23 @@ struct ThreadDetailView: View {
         .onDisappear { detail.visible = false }
         .sheet(item: $activeApproval) { approval in
             ApprovalSheet(approval: approval) { decision in
-                Task { await controller.respond(to: approval, decision: decision) }
+                Task { await requests.respond(to: approval, decision: decision) }
             }
         }
         .sheet(item: $activeInput) { input in
             UserInputSheet(
                 request: input.request,
                 onSubmit: { answers in
-                    Task { await controller.respond(to: input, answers: answers) }
+                    Task { await requests.respond(to: input, answers: answers) }
                 },
                 onSkip: {
-                    Task { await controller.skipInput(input) }
+                    Task { await requests.respond(to: input, skipped: true) }
                 }
             )
+        }
+        .onChange(of: ObjectIdentifier(requests)) { _, _ in
+            activeApproval = nil
+            activeInput = nil
         }
         .onChange(of: approval?.id) { _, _ in
             activeApproval = nil
@@ -256,7 +269,7 @@ struct ThreadDetailView: View {
                 }.font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("切换模型").accessibilityValue(missing ? "模型不可用" : name)
             }
-            .disabled(choices.isEmpty || !controller.isConnected || detail.isLoading || controller.isSending(threadID))
+            .disabled(choices.isEmpty || !controller.isConnected || detail.isLoading || controller.drafts.isSending(target))
 
         }
     }

@@ -102,10 +102,100 @@ private actor Fixture: GatewayTransport {
         print("Inbox grouping, workspace search, badges and streamed text passed")
     }
 
+    @MainActor static func checkRequests() async throws {
+        let client = GatewayClient()
+        try await client.connect(transport: WebSocketTransport(url: gatewayWebSocketURL(from: "ws://127.0.0.1:49381"),
+            token: "fixture-token", clientID: "fixture-id", secret: "fixture-secret"))
+        _ = try await client.threadResume(threadId: "t")
+        let old = PendingRequests(client: client)
+        for _ in 0..<100 {
+            await old.refresh()
+            if old.approval(for: "t") != nil && old.input(for: "t") != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let approval = old.approval(for: "t"), let input = old.input(for: "t") else {
+            fatalError("Expected pending approval and question")
+        }
+        old.stop()
+        await old.respond(to: approval, decision: .decline)
+        await old.respond(to: input, skipped: true)
+        let live = PendingRequests(client: client)
+        await live.refresh()
+        precondition(live.approval(for: "t") != nil && live.input(for: "t") != nil)
+        await live.respond(to: approval, decision: .decline)
+        await live.respond(to: input, answers: ["q1": UserInputAnswer(answers: ["yes"])])
+        await live.refresh()
+        precondition(live.approval(for: "t") == nil && live.input(for: "t") == nil)
+        live.stop()
+        await client.close()
+        print("Pending approvals and questions stop with their connection")
+    }
+
+    @MainActor static func checkDrafts(folder: URL) async throws {
+        let a = ConversationDrafts.Target.new(workspace: "a")
+        let b = ConversationDrafts.Target.new(workspace: "b")
+        let cache = try ConversationCache(key: "drafts", folder: folder)
+        try await cache.save(.init(agent: "agent", threads: ["__draft__": "before upgrade", "t": "reply"]))
+        let drafts = ConversationDrafts()
+        await drafts.restore(from: cache)
+        precondition(drafts[.new(workspace: nil)] == "before upgrade" && drafts[a].isEmpty)
+        drafts[a] = "first"
+        let original = drafts.begin(a, connection: "model")!
+        precondition(drafts.begin(a, connection: nil) == nil)
+        drafts.finish(a, request: original, confirmed: false)
+        drafts[b] = "first"
+        let other = drafts.begin(b, connection: "model")!
+        precondition(other.id != original.id)
+        let retry = drafts.begin(a, connection: "model")!
+        precondition(retry.id == original.id)
+        drafts[a] = "new edit"
+        drafts.finish(a, request: retry, confirmed: true)
+        drafts.finish(b, request: other, confirmed: true)
+        drafts.forget("t")
+        await drafts.flush()
+        let restored = ConversationDrafts()
+        await restored.restore(from: cache)
+        precondition(restored[a] == "new edit" && restored[b].isEmpty)
+        precondition(restored[.thread("t")].isEmpty && restored[.agent] == "agent")
+        let isolated = ConversationDrafts()
+        await isolated.restore(from: try ConversationCache(key: "second", folder: folder))
+        precondition(isolated[a].isEmpty && isolated[.agent].isEmpty)
+        print("Workspace drafts, identity isolation, retry IDs and edits during send passed")
+    }
+
+    static func checkPages() {
+        var index = ThreadIndex()
+        let now = Date()
+        var row = ThreadRow(createdAt: now, id: "t", settings: .init(permissions: .init()),
+                            status: .idle, title: "old", updatedAt: now, workspaceId: "w")
+        let original = row
+        row.title = "renamed"
+        precondition(index.accept(.init(seq: 5, thread: row, threadId: row.id)))
+        index.upsert(row)
+        index.beginScan()
+        index.apply([original], seq: 4, workspace: "w", archived: false, complete: ["t"])
+        precondition(index.threads.first?.title == "renamed")
+        precondition(!index.accept(.init(seq: 3, threadId: row.id)))
+        row.archivedAt = .string("2026-12-27T00:00:00Z")
+        index.apply([row], seq: 6, workspace: "w", archived: true, complete: ["t"])
+        index.apply([row], seq: 6, workspace: "w", archived: true, complete: ["t"])
+        precondition(index.archived == [row] && index.threads.isEmpty)
+        precondition(index.accept(.init(seq: 7, threadId: row.id)))
+        index.remove(row.id)
+        index.apply([row], seq: 6, workspace: "w", archived: true, complete: ["t"])
+        precondition(index.archived.isEmpty)
+        precondition(ReplyMarkdown.parse("![Photo](asset.png)\n\n- hello") ==
+                     [.media(alt: "Photo", source: "asset.png"), .unorderedItem("hello")])
+        print("Page versions, archive, deletion and Markdown media passed")
+    }
+
     @MainActor static func main() async throws {
         checkInboxAndStreaming()
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
+        checkPages()
+        try await checkRequests()
+        try await checkDrafts(folder: folder)
         let cache = try ConversationCache(key: "test", folder: folder)
         let client = GatewayClient()
         let fixture = Fixture()
