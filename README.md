@@ -41,6 +41,11 @@ xcrun simctl launch booted ai.ollupi.ios
 
 ## Connect to your gateway
 
+Choose how to reach your server from Mac and iPhone.
+
+- At home without a public domain, [deploy Ollupi on your LAN](https://ollupi.app/operate/access) · [局域网部署指南](https://ollupi.app/zh/operate/access)
+- At home and away, [secure your domain with Cloudflare Tunnel and Access](https://ollupi.app/operate/cloudflare-tunnel) · [Cloudflare Tunnel 安全配置](https://ollupi.app/zh/operate/cloudflare-tunnel)
+
 1. Enter the same **gateway address (`服务器地址`)** and **user token (`用户令牌`)** used on Desktop (tap **粘贴** to paste from the clipboard).
 2. If your gateway sits behind **Cloudflare Access**, enable the toggle and fill in both **Client ID** and **Client Secret**.
 3. Tap **连接服务器**. Credentials are stored in the device Keychain.

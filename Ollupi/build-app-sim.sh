@@ -72,6 +72,8 @@ cat > "$APP/Info.plist" <<PLIST
 	<string>$BUILD</string>
 	<key>MinimumOSVersion</key>
 	<string>27.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接你在局域网内指定的 Ollupi 服务器，查看和继续对话。</string>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

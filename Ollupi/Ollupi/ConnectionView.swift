@@ -56,7 +56,7 @@ struct ConnectionView: View {
                         Divider().padding(.leading, 36)
                         field(.token, "用户令牌", icon: "key") {
                             HStack(spacing: 8) {
-                                SecureField("输入桌面端使用的 Token", text: $form.token)
+                                SecureField("输入网关令牌，包含身份后缀", text: $form.token)
                                     .textContentType(.password)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
@@ -148,9 +148,12 @@ struct ConnectionView: View {
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(Color.duskMuted)
                             .padding(.bottom, 2)
-                        guideStep(1, "在电脑上打开 Ollupi 桌面端并启用远程网关")
-                        guideStep(2, "复制网关地址和用户令牌，填入上方卡片")
-                        guideStep(3, "连接后即可随时查看进度、回复消息与处理审批")
+                        guideStep(1, "在家可用局域网地址。有域名时，可用 Cloudflare Tunnel 在外面连接。")
+                        guideStep(2, "填写服务器的 wss:// 地址和用户令牌。手机上的 localhost 指向手机自己。")
+                        guideStep(3, "用和 Mac 相同的身份登录，打开同一工作区继续对话。")
+                        Text("[局域网部署指南](https://ollupi.app/zh/operate/access) · [Cloudflare Tunnel 安全配置](https://ollupi.app/zh/operate/cloudflare-tunnel)")
+                            .font(.subheadline)
+                            .tint(.duskInk)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.top, 8)
