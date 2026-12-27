@@ -20,7 +20,7 @@ swift test --package-path OllupiProtocol
 scripts/build-release.sh
 ```
 
-The package tests run locally. For the separate gateway integration suite, install Go, check out [the engine](https://github.com/0xfakeSpike/ollupi) at `../ollupi`, then run `bash Tests/run.sh`. The suite uses synthetic credentials against a temporary loopback server.
+The package tests run locally. For the separate gateway integration suite, install Go, check out [the engine](https://github.com/ollupi/ollupi) at `../ollupi`, then run `bash Tests/run.sh`. The suite uses synthetic credentials against a temporary loopback server.
 
 The standalone scripts `bash Ollupi/verify-ios.sh` and `bash Ollupi/build-app-sim.sh` use the Xcode 27.2 SDK paths directly. The latter writes `Ollupi/.build/Ollupi.app`.
 

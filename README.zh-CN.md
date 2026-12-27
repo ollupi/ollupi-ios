@@ -4,7 +4,7 @@
 
 [English](README.md) · [下载最新版](https://github.com/ollupi/ollupi-ios/releases/latest) · [安装指南](https://ollupi.app/zh/iphone/) · [开发与构建](docs/development.md)
 
-在 [Ollupi Desktop](https://github.com/ollupi/ollupi-desktop) 上发起任务，出门后用 iPhone 看进度、预览图片和视频、审批下一步操作。也可以直接在手机上发起对话。两端连接同一台 [Ollupi 网关](https://github.com/0xfakeSpike/ollupi)并使用同一身份，即可看到相同的会话。
+在 [Ollupi Desktop](https://github.com/ollupi/ollupi-desktop) 上发起任务，出门后用 iPhone 看进度、预览图片和视频、审批下一步操作。也可以直接在手机上发起对话。两端连接同一台 [Ollupi 网关](https://github.com/ollupi/ollupi)并使用同一身份，即可看到相同的会话。
 
 需要 **iOS 27 或更高版本**、一台 Mac 或 Windows 电脑和自己的 Apple 账户。**免费账户即可安装，每 7 天需要续签**。打开 App 后还需要服务器地址和用户令牌。
 

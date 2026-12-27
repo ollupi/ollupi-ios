@@ -4,7 +4,7 @@
 
 [中文说明](README.zh-CN.md) · [Download the latest IPA](https://github.com/ollupi/ollupi-ios/releases/latest) · [Installation guide](https://ollupi.app/iphone/) · [Development](docs/development.md)
 
-Start a task on [Ollupi Desktop](https://github.com/ollupi/ollupi-desktop), then follow the reply, inspect an image or video, and approve the next action from your phone. You can also start a conversation on iPhone. Both clients use the same [Ollupi gateway](https://github.com/0xfakeSpike/ollupi) and profile to share history.
+Start a task on [Ollupi Desktop](https://github.com/ollupi/ollupi-desktop), then follow the reply, inspect an image or video, and approve the next action from your phone. You can also start a conversation on iPhone. Both clients use the same [Ollupi gateway](https://github.com/ollupi/ollupi) and profile to share history.
 
 **Requires iOS 27 or later.** Sign the IPA on a Mac or Windows PC using your own Apple Account. A free account works for seven days at a time. The app also needs a reachable gateway and a user token.
 
