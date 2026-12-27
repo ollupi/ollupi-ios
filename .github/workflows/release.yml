@@ -1,0 +1,43 @@
+name: Publish iOS release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test the protocol
+        run: swift test --package-path OllupiProtocol
+      - name: Build the unsigned iPhone IPA and simulator ZIP
+        run: scripts/build-release.sh "$GITHUB_REF_NAME"
+      - name: Publish downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          cd ".build/releases/$tag"
+          shasum -a 256 -c SHA256SUMS
+          ipa="Ollupi-iOS-$version-unsigned.ipa"
+          zip="Ollupi-iOS-$version-arm64-simulator.zip"
+          unzip -p "$ipa" Payload/Ollupi.app/Info.plist > Info.plist
+          build=$(plutil -extract CFBundleVersion raw Info.plist)
+          guide="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag/README.md"
+          cat > notes.md <<END
+          **iPhone · iOS 27+** — Download **$ipa** and sign it with your own Apple Account using a Mac or Windows PC. Free signing expires after seven days. [Installation guide]($guide#install-on-iphone)
+
+          **真机安装** — 下载 **$ipa**，用 Mac 或 Windows 电脑和自己的 Apple 账户签名安装。免费签名有效期为 7 天，需要定期续签。[中文安装指南]($guide#iphone-自签安装)
+
+          **Simulator** — Use **$zip** on Apple silicon. [Verification and setup]($guide#try-the-simulator)
+          END
+          gh release create "$tag" --verify-tag --title "Ollupi iOS $tag ($build)" \
+            --notes-file notes.md --generate-notes "$ipa" "$zip" SHA256SUMS
