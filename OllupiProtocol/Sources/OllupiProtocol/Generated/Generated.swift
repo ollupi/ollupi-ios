@@ -3,7 +3,7 @@
 //   swift run -c release OllupiProtocolCodegen \
 //     contract/protocol.schema.json Sources/OllupiProtocol/Generated/Generated.swift
 //
-// Contract sha256: 3cf36080a15d8579982a8f4cdbf0e9206511ad1d5d6bc1264202434185fe428f
+// Contract sha256: d3b2efc63ef648f14f7420020a80107eedf37cc8db5b377277a7f73665480f3b
 
 import Foundation
 
@@ -108,6 +108,7 @@ public enum ApprovalPolicy: String, Codable, Hashable, Sendable, CaseIterable {
     case untrusted
     case onRequest = "on-request"
     case never
+    case fullAccess = "full-access"
 }
 
 // swift-mark: ApprovalRequestParams
