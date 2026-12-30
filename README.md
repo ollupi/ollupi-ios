@@ -71,3 +71,9 @@ xcrun simctl launch booted ai.ollupi.ios
 ## Development
 
 [Build, test and publish](docs/development.md) · [SwiftUI source](Ollupi/Ollupi/) · [Gateway protocol](OllupiProtocol/) · [Release workflow](.github/workflows/release.yml)
+
+## License
+
+Ollupi's iOS code and local `OllupiProtocol` package use the [MIT License](LICENSE). The [protocol schema](contract/protocol.schema.json) comes from the [engine](https://github.com/ollupi/ollupi/blob/main/LICENSE) and the Dusk artwork from [Ollupi Desktop](https://github.com/ollupi/ollupi-desktop/blob/main/LICENSE).
+
+Apple frameworks and SDKs retain Apple's terms. The [test gateway](Tests/gateway.go) uses [coder/websocket](https://github.com/coder/websocket/blob/v1.8.15/LICENSE.txt) under the ISC license. The iOS app does not bundle the test gateway.

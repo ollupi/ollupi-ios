@@ -52,3 +52,9 @@ Desktop 的「这台 Mac」默认只供本机使用。要跨设备接着聊，�
 - **Xcode 真机编译**　用带 iOS 27 SDK 的 Xcode 打开 `Ollupi/Ollupi.xcodeproj`。在 **Ollupi → Signing & Capabilities → Team** 选择自己的团队，若应用标识被占用，改用自己的唯一标识。连接 iPhone，选为运行目标，按 **⌘R**。
 - **Mac 模拟器**　使用搭载 Apple 芯片的 Mac 和 iOS 27 或更高版本的模拟器，下载 `-arm64-simulator.zip` 并[按步骤安装](README.md#try-the-simulator)。此包仅适用于模拟器。
 - **参与开发**　查看[源码结构、测试和发布流程](docs/development.md)。
+
+## 许可证
+
+Ollupi 的 iOS 自有代码和本地 `OllupiProtocol` 包采用 [MIT 许可证](LICENSE)。[协议定义](contract/protocol.schema.json)来自[引擎](https://github.com/ollupi/ollupi/blob/main/LICENSE)，Dusk 图标和字标来自[桌面端](https://github.com/ollupi/ollupi-desktop/blob/main/LICENSE)。
+
+Apple 框架和 SDK 沿用 Apple 的条款。[测试网关](Tests/gateway.go)使用 ISC 许可的 [coder/websocket](https://github.com/coder/websocket/blob/v1.8.15/LICENSE.txt)，不随 iOS 应用分发。
